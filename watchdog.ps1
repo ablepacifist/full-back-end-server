@@ -22,46 +22,68 @@ function Test-Port($port) {
 
 # For ports WSL forwards to Windows (MySQL and the Mumble server): a connection test, since they may not
 # show up in Get-NetTCPConnection.
-function Test-TcpPort([int]$port) {
+function Test-TcpPort([int]$port, [string]$address = "127.0.0.1") {
     $c = New-Object System.Net.Sockets.TcpClient
     try {
-        $ar = $c.BeginConnect("127.0.0.1", $port, $null, $null)
+        $ar = $c.BeginConnect($address, $port, $null, $null)
         return ($ar.AsyncWaitHandle.WaitOne(500) -and $c.Connected)
     } catch { return $false } finally { $c.Close() }
 }
 
-# Auto-detects the ext4 media drive by GPT partition type GUID instead of a
-# fixed PHYSICALDRIVE/partition number, so this survives Windows re-enumerating
-# disks after the machine is physically moved/reseated (same approach as
-# restart-all.ps1's mount step).
-$linuxDataGuid = "{0fc63daf-8483-4772-8e79-3d69d8477de4}"  # GPT "Linux filesystem data" type
-
-function Find-LexiconStoragePath {
-    $candidateDisks = Get-Disk | Where-Object { -not $_.IsSystem }
-    foreach ($disk in $candidateDisks) {
-        $linuxPartitions = Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
-            Where-Object { $_.GptType -eq $linuxDataGuid }
-        foreach ($part in $linuxPartitions) {
-            $mountPath = "\\wsl.localhost\Ubuntu\mnt\wsl\PHYSICALDRIVE$($disk.Number)p$($part.PartitionNumber)\lexicon-storage"
-            if (Test-Path $mountPath) {
-                return $mountPath
-            }
-        }
-    }
-    return $null
+# restart-all.ps1 keeps this file while it works. Everything is down then on purpose, and "repairing" it would start
+# a second restart on top of the first. An older file is left over from a restart that was cut off.
+$restartMarker = Join-Path $logsDir "restart-in-progress"
+function Test-RestartInProgress {
+    $marker = Get-Item $restartMarker -ErrorAction SilentlyContinue
+    return [bool]($marker -and $marker.LastWriteTime -gt (Get-Date).AddMinutes(-10))
 }
 
-function Mount-LexiconStorageDisks {
-    $candidateDisks = Get-Disk | Where-Object { -not $_.IsSystem }
-    foreach ($disk in $candidateDisks) {
-        $linuxPartitions = Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
-            Where-Object { $_.GptType -eq $linuxDataGuid }
-        foreach ($part in $linuxPartitions) {
-            $mountPath = "\\wsl.localhost\Ubuntu\mnt\wsl\PHYSICALDRIVE$($disk.Number)p$($part.PartitionNumber)"
-            if (Test-Path $mountPath) { continue }
-            Start-Process -FilePath "wsl" -ArgumentList "--mount", "\\.\PHYSICALDRIVE$($disk.Number)", "--partition", "$($part.PartitionNumber)", "--type", "ext4" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
-        }
+# Runs a program and returns its output lines, or $null when it is not done in time.
+function Invoke-WithTimeLimit([string]$program, [string]$arguments, [int]$seconds) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo $program, $arguments
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $process = [System.Diagnostics.Process]::Start($start)
+    $output = $process.StandardOutput.ReadToEndAsync()
+    if (-not $output.Wait($seconds * 1000)) {
+        try { $process.Kill() } catch {}
+        return $null
     }
+    return ,@($output.Result -split "\r?\n" | Where-Object { $_ })
+}
+
+# What is wrong with a web address, or nothing when it answers.
+function Get-WebProblem([string]$url) {
+    try {
+        [void](Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 15)
+    } catch {
+        return "$url - $($_.Exception.Message)"
+    }
+}
+
+# A server can be listening and still not work, so these checks really use it. One slow answer is not an outage:
+# something is only done about it after $maxFailures failures in a row.
+$maxFailures = 3
+$failures = @{}
+function Test-StillFailing([string]$name, $problem) {
+    if (-not $problem) {
+        if ($failures[$name]) { Write-Log "$name works again after $($failures[$name]) failed checks" }
+        $failures[$name] = 0
+        return $false
+    }
+    $failures[$name]++
+    if ($failures[$name] -le $maxFailures) { Write-Log "WARNING: $name failed check $($failures[$name]): $problem" }
+    return $failures[$name] -ge $maxFailures
+}
+
+# When a restart does not help, the next one must wait, or the machine would do nothing but restart.
+$lastRepair = Join-Path $logsDir "last-health-repair"
+function Test-RepairAllowed {
+    $last = Get-Item $lastRepair -ErrorAction SilentlyContinue
+    if ($last -and $last.LastWriteTime -gt (Get-Date).AddMinutes(-30)) { return $false }
+    Set-Content $lastRepair (Get-Date)
+    return $true
 }
 
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
@@ -97,6 +119,7 @@ try {
 
 while ($true) {
     Start-Sleep -Seconds $checkInterval
+    if (Test-RestartInProgress) { continue }
 
     # Re-read the registry each loop so an edit to .env takes effect on the
     # watchdog's own next check without needing a restart of the watchdog itself.
@@ -104,15 +127,9 @@ while ($true) {
 
     $needsRestart = $false
 
-    # Check ext4 HDD
-    if (-not (Find-LexiconStoragePath)) {
-        Write-Log "ALERT: ext4 HDD not accessible - triggering full restart"
-        $needsRestart = $true
-    }
-
     # Check WSL is alive (Java needs it for UNC path resolution)
-    $wslRunning = wsl -d Ubuntu -e bash -c "echo OK" 2>&1
-    if ($wslRunning -notmatch "OK") {
+    $wslAnswer = Invoke-WithTimeLimit "wsl.exe" "-d Ubuntu -e echo OK" 30
+    if ($wslAnswer -notcontains "OK" -and -not (Test-RestartInProgress)) {
         Write-Log "ALERT: WSL Ubuntu not running - restarting"
         wsl --shutdown 2>$null
         Start-Sleep 2
@@ -121,16 +138,27 @@ while ($true) {
         Write-Log "WSL Ubuntu restarted"
     }
 
-    # Check HDD mount (may be lost after WSL restart)
-    if (-not (Find-LexiconStoragePath)) {
-        Write-Log "ALERT: HDD not accessible - remounting via wsl --mount"
-        Mount-LexiconStorageDisks
-        Start-Sleep 3
-        if (Find-LexiconStoragePath) {
-            Write-Log "HDD remounted successfully"
-        } else {
-            Write-Log "WARNING: HDD remount failed"
-        }
+    # Check the media drives (their mounts are lost when WSL restarts)
+    $driveCheck = Join-Path $BASE_DIR "scripts\check-media-drives.ps1"
+    $driveResult = Invoke-WithTimeLimit "powershell.exe" "-NoProfile -ExecutionPolicy Bypass -File `"$driveCheck`"" 60
+    if ($null -eq $driveResult) { $driveResult = @("PROBLEM: no answer within 60 seconds") }
+    $driveResult -notmatch "^PROBLEM:" | ForEach-Object { Write-Log $_ }
+
+    # Check that the things people use really work
+    $broken = @()
+    if (Test-StillFailing "Media drives" ($driveResult -match "^PROBLEM:" -join "; ")) { $broken += "Media drives" }
+    if (Test-StillFailing "LexiconServer" (Get-WebProblem "http://127.0.0.1:$($cfg.LEXICON_PORT)/api/health")) { $broken += "LexiconServer" }
+    if (Test-StillFailing "Website" (Get-WebProblem "http://127.0.0.1:$($cfg.FRONTEND_PORT)/")) { $broken += "Website" }
+    $publicProblem = @(Get-WebProblem "$($cfg.PUBLIC_FRONTEND_URL)/"; Get-WebProblem "$($cfg.PUBLIC_LEXICON_URL)/api/health") -join "; "
+    $publicBroken = Test-StillFailing "Public site" $publicProblem
+
+    if ($broken -and -not (Test-RestartInProgress) -and (Test-RepairAllowed)) {
+        Write-Log "ALERT: $($broken -join ', ') not working - triggering full restart"
+        $needsRestart = $true
+    } elseif ($publicBroken -and -not $broken -and (Test-TcpPort 443 "1.1.1.1") -and (Test-RepairAllowed)) {
+        # Everything works on this machine and the internet is up, so it is the tunnel
+        Write-Log "ALERT: the site works here but not from the internet - restarting the Cloudflare tunnel"
+        Restart-Service -Name "Cloudflared" -ErrorAction SilentlyContinue
     }
 
     # Check Cloudflare Tunnel (Windows Service)
@@ -207,7 +235,7 @@ while ($true) {
         }
     }
 
-    if ($needsRestart) {
+    if ($needsRestart -and -not (Test-RestartInProgress)) {
         Write-Log "Running restart-all.ps1 ..."
         try {
             & "$BASE_DIR\restart-all.ps1" 2>&1 | Out-File -Append -FilePath $logFile

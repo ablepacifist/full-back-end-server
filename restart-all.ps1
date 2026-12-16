@@ -43,6 +43,13 @@ if ($DryRun) {
 
 Write-Host "`n=== Restarting Full Back-End Server ===" -ForegroundColor Cyan
 
+# The watchdog leaves everything alone while this file exists. It can't simply be stopped here: it usually runs with
+# admin rights, so this script neither sees nor may stop it.
+$logsDir = Join-Path $BASE_DIR "logs"
+New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
+$restartMarker = Join-Path $logsDir "restart-in-progress"
+Set-Content $restartMarker (Get-Date)
+
 # ----- Stop all services -----
 Write-Host "`nStopping all services..." -ForegroundColor Red
 
@@ -71,10 +78,6 @@ foreach ($port in $ports) {
 }
 
 Start-Sleep -Seconds 3
-
-# Create logs directory
-$logsDir = Join-Path $BASE_DIR "logs"
-New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 # True when something accepts TCP connections on this machine's port (works for ports WSL forwards to Windows)
 function Test-TcpPort([int]$port) {
@@ -213,12 +216,7 @@ if ($lexiconCheck) {
 }
 
 # ----- Start Lexi (voice daemon) -----
-# Turns a recorded clip into a spoken answer: speech-to-text here on aragon, the text to
-# Obrenna on alison, and the reply spoken with Piper. LexiconServer's /api/voice endpoints
-# relay to it, which is what makes the website's voice assistant page work.
-#
-# Runs in --stt mode so the Pi / alison can reach /stt over the LAN (the browser /turn app
-# has no /stt endpoint). Bind host/port come from the registry (LEXI_HOST/LEXI_PORT); every
+# Speech-to-text for the Pi, which reaches /stt over the LAN. Bind host/port come from the registry (LEXI_HOST/LEXI_PORT); every
 # call is guarded by the bearer tool token, and the Windows firewall rule for 8765 is already
 # in place. Lexi reads the same $BASE_DIR\.env itself (see Lexi/lexi/config.py), so the
 # secrets in .tool_token/.agent_token stay local to the Lexi directory and nothing secret
@@ -430,6 +428,8 @@ Get-Process -Name "playit" -ErrorAction SilentlyContinue | ForEach-Object {
 
 # ----- Summary -----
 Write-Host "`n=== All services started! ===" -ForegroundColor Green
+
+Remove-Item $restartMarker -ErrorAction SilentlyContinue
 
 # ----- Start Watchdog -----
 # Kill any existing watchdog process first
