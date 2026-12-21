@@ -34,17 +34,16 @@
 16. [Push Notifications (Web Push)](#push-notifications-web-push)
 17. [Notifications (In-App / Mumble Bridge)](#notifications-in-app--mumble-bridge)
 18. [Events & Polls](#events--polls)
-19. [Voice Relay (Lexi)](#voice-relay-lexi)
-20. [Lexi Service API (/health, /turn, /stt)](#lexi-service-api-health-turn-stt)
-21. [Avatar Proxy (Mumble Bridge)](#avatar-proxy-mumble-bridge)
-22. [App Version & Update](#app-version--update)
-23. [Health & Info](#health--info)
-24. [Data Models](#data-models)
-25. [Holdfast Management (Alchemy API)](#holdfast-management-alchemy-api)
-26. [Alchemy Authentication](#alchemy-authentication)
-27. [Alchemy Player](#alchemy-player)
-28. [Alchemy Potion Brewing](#alchemy-potion-brewing)
-29. [Alchemy Game Lifecycle](#alchemy-game-lifecycle)
+19. [Lexi Service API (/health, /turn, /stt)](#lexi-service-api-health-turn-stt)
+20. [Avatar Proxy (Mumble Bridge)](#avatar-proxy-mumble-bridge)
+21. [App Version & Update](#app-version--update)
+22. [Health & Info](#health--info)
+23. [Data Models](#data-models)
+24. [Holdfast Management (Alchemy API)](#holdfast-management-alchemy-api)
+25. [Alchemy Authentication](#alchemy-authentication)
+26. [Alchemy Player](#alchemy-player)
+27. [Alchemy Potion Brewing](#alchemy-potion-brewing)
+28. [Alchemy Game Lifecycle](#alchemy-game-lifecycle)
 
 > **Note on section 12:** an earlier revision of this doc referenced a separate "Live Stream (Lightweight)" endpoint set. No such implementation exists in current source — `LiveStreamController` is the only live-stream controller. That TOC entry has been removed.
 
@@ -2644,49 +2643,9 @@ Set the full set of options a voter has selected in a poll (diffed against their
 
 ---
 
-## Voice Relay (Lexi)
-
-Base Path: `/api/voice`
-
-**Use Case:** Relays a browser-recorded voice clip from the Lexicon frontend to **Lexi**, the local voice-assistant process bound to `127.0.0.1:8765` on the same host (aragon), and returns Lexi's reply. This exists because aragon's microphone isn't always physically accessible, so recording happens in the browser instead. This is distinct from `voice.alex-dyakin.com` (the Mumble Bridge / SSO target) — this endpoint talks to Lexi over localhost only, and is not reachable if Lexi isn't running on the same machine as this Lexicon instance.
-
-**Auth Required:** Yes, for both endpoints (a signed-in player, like every `/api/**` route); the controller additionally self-checks the session.
-
-**Lexicon to Lexi:** the relay calls Lexi with `Authorization: Bearer <lexi.tool.token>`. What Lexi itself enforces (exact `Bearer` scheme, constant-time token check, 8 MiB limit applied before the body is read) is described in [Lexi Service API](#lexi-service-api-health-turn-stt).
-
-### GET /api/voice/status
-Report whether the voice relay is configured, so the frontend can explain itself before the user records anything.
-
-**Response (200):**
-```json
-{ "configured": true }
-```
-`configured` reflects whether the server has a `lexi.tool.token` configured (i.e. whether it *can* authenticate to Lexi at all) — not whether Lexi is currently running/reachable.
-
-**Errors:**
-- `401 Unauthorized`: `{ "error": "Not authenticated" }`
-
----
-
-### POST /api/voice/turn
-Relay one recorded audio clip to Lexi and return its reply.
-
-**Request:** Raw binary body (any `Content-Type` accepted — whatever container the browser's `MediaRecorder` produced, e.g. WebM/Opus or MP4/AAC). Max 8MB.
-
-**Response:** Status code and JSON body are passed through **verbatim** from Lexi's own `/turn` endpoint — Lexicon does not reinterpret or re-wrap it, since Lexi already distinguishes cases like "no speech," "could not decode," and "brain down."
-
-**Errors:**
-- `401 Unauthorized`: `{ "error": "Not authenticated" }`
-- `400 Bad Request`: `{ "error": "No audio was uploaded" }` (empty/missing clip) or `{ "error": "Clip is larger than 8MB" }`
-- `503 Service Unavailable`: `{ "error": "Lexi tool token is not configured on the server" }` (fails closed rather than calling Lexi unauthenticated) or `{ "error": "Lexi is not running on this machine" }` (connection refused)
-- `500 Internal Server Error`: `{ "error": "Voice relay failed: ..." }`
-- Any other status/body Lexi itself returns is passed through unchanged.
-
----
-
 ## Lexi Service API (/health, /turn, /stt)
 
-**This is not part of the Lexicon server.** Lexi is a separate Python (FastAPI) service from the `Lexi` repository. Lexicon's [Voice Relay](#voice-relay-lexi) calls it, and the Raspberry Pi's Lexi calls aragorn's copy for speech-to-text, so its contract is documented here. A server process runs in one of two modes:
+**This is not part of the Lexicon server.** Lexi is a separate Python (FastAPI) service from the `Lexi` repository. The Raspberry Pi's Lexi calls aragorn's copy for speech-to-text, so its contract is documented here. A server process runs in one of two modes:
 
 | Mode | Start | Routes | Where it runs |
 |---|---|---|---|
@@ -2778,7 +2737,7 @@ curl -X POST "http://192.168.1.4:8765/stt?sample_rate=16000" \
      --data-binary @clip.pcm
 ```
 
-**Callers:** Lexicon's `VoiceRelayService` (to `/turn`) and Lexi's own remote-STT client (to `/stt` on aragorn); both send `Authorization: Bearer <token>`, so the stricter scheme check does not affect them.
+**Callers:** Lexi's own remote-STT client (to `/stt` on aragorn), which sends `Authorization: Bearer <token>`, so the stricter scheme check does not affect them.
 
 ---
 

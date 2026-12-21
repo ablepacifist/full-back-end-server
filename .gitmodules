@@ -25,4 +25,8 @@
 [submodule "myMumble"]
 	path = myMumble
 	url = https://github.com/ablepacifist/myMumble.git
-	branch = dev
+	branch = master
+[submodule "LexiconAndroid"]
+	path = LexiconAndroid
+	url = git@github.com:ablepacifist/Lexicon-Android.git
+	branch = main
