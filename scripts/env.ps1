@@ -42,6 +42,7 @@ function Get-RegistryConfig {
         BRIDGE_HOST                   = "127.0.0.1"
         MUMBLE_PORT                   = "64738"
         MYSQL_PORT                    = "3306"
+        NTFY_PORT                     = "2586"
     }
 
     $envFile = Join-Path $BaseDir ".env"
@@ -80,6 +81,7 @@ function Test-CloudflaredIngress {
         ("http://127.0.0.1:" + $Cfg.LEXICON_PORT)  = "lexicon"
         ("http://127.0.0.1:" + $Cfg.ALCHEMY_PORT)  = "alchemy"
         ("http://127.0.0.1:" + $Cfg.POKEMON_PORT)  = "pokemon"
+        ("http://127.0.0.1:" + $Cfg.NTFY_PORT)     = "push server (ntfy)"
     }
     # The voice bridge's tunnel entry only matters once the bridge runs here.
     if ($Cfg.BRIDGE_ENABLED -eq "true") {
