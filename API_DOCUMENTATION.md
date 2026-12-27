@@ -1176,7 +1176,7 @@ One of `file` or `url` is required.
 ```json
 {
   "success": false,
-  "error": "That torrent has no .mp3 or .mp4 files."
+  "error": "That torrent has no .mp3, .mp4 or .mkv files."
 }
 ```
 
