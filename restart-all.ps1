@@ -359,7 +359,7 @@ $frontendLog = Join-Path $logsDir "frontend.log"
 # scripts/sync-destinations.js, wired as a prebuild step — a stale build
 # would otherwise keep serving old ports/hostnames after a registry change).
 $rootEnvFile = Join-Path $BASE_DIR ".env"
-$needsFrontendBuild = -not (Test-Path $frontendBuildDir)
+$needsFrontendBuild = (-not (Test-Path $frontendBuildDir)) -or (-not (Test-Path (Join-Path $frontendBuildDir "index.html")))
 if (-not $needsFrontendBuild -and (Test-Path $rootEnvFile)) {
     $envMtime = (Get-Item $rootEnvFile).LastWriteTime
     $buildMtime = (Get-Item $frontendBuildDir).LastWriteTime
@@ -399,30 +399,32 @@ if (Test-Path $rustdeckDist) {
     Write-Host "`nRustDesk web client not built (run: node myRustDeck\scripts\build.js)" -ForegroundColor Yellow
 }
 
-# ----- Cloudflare Tunnel (Windows Service — auto-start, auto-restart on failure) -----
+# ----- Cloudflare Tunnel (Windows Service, auto-start, auto-restart on failure) -----
+# Left running unless its config changed or it is down: the tunnel only forwards to the ports above, so restarting the
+# servers never needs it, and restarting it takes the whole public site offline. It used to be stopped and started on
+# every run with 3 s between, while cloudflared drains for up to 60 s (grace-period in config.yml), so the start was
+# refused and the site stayed down until the watchdog noticed.
 $cfService = Get-Service -Name "Cloudflared" -ErrorAction SilentlyContinue
 if ($cfService) {
-    Write-Host "`nRestarting Cloudflare Tunnel service..." -ForegroundColor Cyan
-
-    # The service runs as LocalSystem and reads config from the system profile.
-    # Sync our user-profile config into that location every restart so changes stick.
-    $userCfConfig = "C:\Users\HP\.cloudflared\config.yml"
-    $sysCfConfig  = "C:\Windows\System32\config\systemprofile\.cloudflared\config.yml"
-    if (Test-Path $userCfConfig) {
-        Start-Process powershell -ArgumentList "-Command",("Copy-Item '$userCfConfig' '$sysCfConfig' -Force") -Verb RunAs -Wait -ErrorAction SilentlyContinue
-        Write-Host "  Synced cloudflared config to LocalSystem profile" -ForegroundColor Gray
-    }
+    Write-Host "`nCloudflare Tunnel..." -ForegroundColor Cyan
 
     # cloudflared's ingress can't itself read .env (Cloudflare's own format),
     # so this is the one place that can drift silently from the registry.
     Test-CloudflaredIngress -Cfg $cfg
 
-    if ($cfService.Status -ne 'Stopped') {
-        Start-Process sc.exe -ArgumentList "stop","Cloudflared" -Verb RunAs -Wait -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 3
+    # One elevated step: the service's config copy is in the LocalSystem profile, which only an administrator can read
+    $tunnelResult = Join-Path $logsDir "cloudflare-tunnel-sync.txt"
+    Remove-Item $tunnelResult -ErrorAction SilentlyContinue
+    $tunnelScript = Join-Path $BASE_DIR "scripts\sync-cloudflare-tunnel.ps1"
+    try {
+        Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList `
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$tunnelScript`"", "-ResultFile", "`"$tunnelResult`""
+    } catch {
+        Write-Host "  Not allowed to run as administrator; the tunnel was left as it is" -ForegroundColor Yellow
     }
-    Start-Process sc.exe -ArgumentList "start","Cloudflared" -Verb RunAs -Wait -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 5
+    if (Test-Path $tunnelResult) {
+        Get-Content $tunnelResult | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+    }
     $cfService = Get-Service -Name "Cloudflared"
     if ($cfService.Status -eq 'Running') {
         Write-Host "  Cloudflare Tunnel service running" -ForegroundColor Green
